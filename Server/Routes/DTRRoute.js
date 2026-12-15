@@ -18,7 +18,6 @@ import {
   getAnalyzedScheduleTimes,
   getApprovalPunchWindow,
   getActualWindow,
-  getActualPunchWindow,
   getCreditedWindow,
   getScheduledWindow,
   loadSchedulingContext,
@@ -1412,7 +1411,9 @@ router.get("/export/:batchId", async (req, res) => {
        processed, deleteRecord, editedIn, editedOut, remarks
        FROM DTREntries d LEFT JOIN employee e ON e.dtrEmpId=d.empId
        WHERE d.batchId = ? 
-       ORDER BY d.empId, d.date, d.time`,
+       -- A lone checkout is stored in origTimeOut, so ordering by time alone
+       -- incorrectly puts it ahead of earlier punches on the same day.
+       ORDER BY d.empId, d.date, COALESCE(d.time, d.origTimeOut), d.id`,
       [batchId]
     );
 
@@ -1445,9 +1446,12 @@ router.get("/export/:batchId", async (req, res) => {
       let unscheduledOutTime = timeToMinutes(unscheduledOutApproval?.approvedTime);
       if (unscheduledOutTime !== null && actual?.end >= 1440) unscheduledOutTime += 1440;
       const hasWorkSchedule = schedule?.type === "WORK" && schedule.shift;
+      // The Entries view is the source of truth for manual editing and hour
+      // calculation.  Schedule clipping is an explicit display mode, not a
+      // side effect of refreshing after Calculate Hours.
       const credited = getCreditedWindow({
         actual,
-        schedule,
+        schedule: followSchedule ? schedule : null,
         earlyApproved: earlyApprovedMinutes,
         lateApproved: lateApprovedMinutes,
         unscheduledApproved: unscheduledApprovedMinutes,
@@ -2197,6 +2201,31 @@ router.post("/analyze-time/:batchId", async (req, res) => {
       return null;
     };
 
+    // The source clock state is authoritative when it is available.  The
+    // hour-based rule remains only for imports that do not identify a punch
+    // as an IN or OUT.
+    const isTimeIn = (entry) => punchKind(entry) === "in" ||
+      (punchKind(entry) === null && getHours(entry.time) !== null && getHours(entry.time) < 14);
+    const isTimeOut = (entry) => punchKind(entry) === "out" ||
+      (punchKind(entry) === null && getHours(entry.time) !== null && getHours(entry.time) >= 14);
+
+    // Pair only a plausible arrival followed by a departure.  Explicit clock
+    // states are stronger evidence than chronology: an imported C/Out can
+    // never be silently repurposed as the Time In for a later punch.
+    const canPair = (arrival, departure) =>
+      punchKind(arrival) !== "out" && punchKind(departure) !== "in";
+
+    const lonePunchUpdate = (entry, remarkPrefix) => ({
+      dateOut: entry.date,
+      timeIn: isTimeIn(entry) ? entry.time : null,
+      timeOut: isTimeOut(entry) ? entry.time : null,
+      editedIn: isTimeIn(entry) ? 0 : 1,
+      editedOut: isTimeIn(entry) ? 1 : 0,
+      processed: 0,
+      deleteRecord: 0,
+      remarks: `${remarkPrefix}, ${entry.remarks || ""}`.trim(),
+    });
+
     const isNearDuplicate = (left, right) => {
       if (!left || !right || left.empId !== right.empId || left.date !== right.date) return false;
       const leftMinutes = toMinutes(left.time);
@@ -2283,9 +2312,14 @@ router.post("/analyze-time/:batchId", async (req, res) => {
           batchId,
         ]
       );
+      // Keep the in-memory entry in the same shape as the row just written.
+      // Otherwise applySchedules below can still see the raw checkout in
+      // `time` and treat it as a Time In during this very analysis pass.
+      const storedTime = !deleteRecord && !timeIn && timeOut ? null : entry.time;
       Object.assign(entry, updates, {
         origTimeOut: pairedOriginalTimeOut ?? entry.origTimeOut ??
           (deleteRecord ? null : timeOut ?? null),
+        time: storedTime,
       });
     };
 
@@ -2326,19 +2360,14 @@ router.post("/analyze-time/:batchId", async (req, res) => {
       }
 
       if (!next || next.empId !== current.empId) {
-        const hours = getHours(current.time);
-        await updateEntry(current, {
-          dateOut: current.date,
-          timeIn: hours !== null && hours < 14 ? current.time : null,
-          timeOut: hours !== null && hours >= 14 ? current.time : null,
-          editedIn: hours !== null && hours < 14 ? 0 : 1,
-          editedOut: hours !== null && hours < 14 ? 1 : 0,
-          processed: 0,
-          deleteRecord: 0,
-          remarks: `LACK1, ${current.remarks || ""}`.trim(),
-        });
+        await updateEntry(current, lonePunchUpdate(current, "LACK1"));
 
         if (!next) break;
+        continue;
+      }
+
+      if (!canPair(current, next)) {
+        await updateEntry(current, lonePunchUpdate(current, "LACK STATE"));
         continue;
       }
 
@@ -2385,17 +2414,7 @@ router.post("/analyze-time/:batchId", async (req, res) => {
             Next: next,
           });
         } else {
-          const hours = getHours(current.time);
-          await updateEntry(current, {
-            dateOut: current.date,
-            timeIn: hours !== null && hours >= 14 ? null : current.time,
-            timeOut: hours !== null && hours >= 14 ? current.time : null,
-            editedIn: hours !== null && hours >= 14 ? 1 : 0,
-            editedOut: hours !== null && hours >= 14 ? 0 : 1,
-            processed: 0,
-            deleteRecord: 0,
-            remarks: `LACK2, ${current.remarks || ""}`.trim(),
-          });
+          await updateEntry(current, lonePunchUpdate(current, "LACK2"));
         }
       } else if (current.date === next.date) {
         await updateEntry(current, {
@@ -2427,17 +2446,7 @@ router.post("/analyze-time/:batchId", async (req, res) => {
     if (entries.length > 0) {
       const lastRecord = entries[entries.length - 1];
       if (!lastRecord.deleteRecord && !lastRecord.processed) {
-        const hours = getHours(lastRecord.time);
-        await updateEntry(lastRecord, {
-          dateOut: lastRecord.date,
-          timeIn: hours !== null && hours < 14 ? lastRecord.time : null,
-          timeOut: hours !== null && hours >= 14 ? lastRecord.time : null,
-          editedIn: hours !== null && hours < 14 ? 0 : 1,
-          editedOut: hours !== null && hours < 14 ? 1 : 0,
-          processed: 0,
-          deleteRecord: 0,
-          remarks: `LACK3, ${lastRecord.remarks || ""}`.trim(),
-        });
+        await updateEntry(lastRecord, lonePunchUpdate(lastRecord, "LACK3"));
       }
     }
 
@@ -2456,17 +2465,7 @@ router.post("/analyze-time/:batchId", async (req, res) => {
     );
 
     for (const entry of unprocessedEntries) {
-      const hours = getHours(entry.time);
-      await updateEntry(entry, {
-        dateOut: entry.date,
-        timeIn: hours !== null && hours < 14 ? entry.time : null,
-        timeOut: hours !== null && hours >= 14 ? entry.time : null,
-        editedIn: hours !== null && hours < 14 ? 0 : 1,
-        editedOut: hours !== null && hours < 14 ? 1 : 0,
-        processed: 0,
-        deleteRecord: 0,
-        remarks: `LACK4, ${entry.remarks || ""}`.trim(),
-      });
+      await updateEntry(entry, lonePunchUpdate(entry, "LACK4"));
     }
 
     await applySchedules();
@@ -2612,7 +2611,8 @@ router.post("/delete-repeat/:batchId", async (req, res) => {
   }
 });
 
-// Calculate hours and overtime for batch (backend optimized)
+// Calculate from the displayed, schedule-credited punches. Meal deductions and the
+// daily overtime allocation are applied, but no missing date or overnight date is inferred.
 router.post("/calculate-hours/:batchId", async (req, res) => {
   let connection;
   try {
@@ -2638,43 +2638,48 @@ router.post("/calculate-hours/:batchId", async (req, res) => {
        WHERE d.batchId=? AND d.deleteRecord=0`, [batchId]
     );
 
-    const getNightDifferentialMinutes = (timeInMinutes, timeOutMinutes) => {
-      let normalizedTimeOutMinutes = timeOutMinutes;
+    const parseDateTime = (date, time) => {
+      const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date || ""));
+      const timeMatch = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(String(time || ""));
+      if (!dateMatch || !timeMatch) return null;
+      const [year, month, day] = dateMatch.slice(1).map(Number);
+      const hour = Number(timeMatch[1]);
+      const minute = Number(timeMatch[2]);
+      const second = Number(timeMatch[3] || 0);
+      if (hour > 23 || minute > 59 || second > 59) return null;
+      const timestamp = Date.UTC(year, month - 1, day, hour, minute, second);
+      const parsed = new Date(timestamp);
+      return parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 &&
+        parsed.getUTCDate() === day ? timestamp : null;
+    };
 
-      if (normalizedTimeOutMinutes < timeInMinutes) {
-        normalizedTimeOutMinutes += 24 * 60;
-      }
+    const getPunchWindow = (date, dateOut, timeIn, timeOut) => {
+      const startTimestamp = parseDateTime(date, timeIn);
+      const endTimestamp = parseDateTime(dateOut, timeOut);
+      if (startTimestamp === null || endTimestamp === null || endTimestamp < startTimestamp) return null;
+      return { start: startTimestamp / 60000, end: endTimestamp / 60000 };
+    };
 
+    const getNightDifferentialMinutes = (punchWindow) => {
+      if (!punchWindow) return 0;
       let nightMinutes = 0;
       const nightStart = 22 * 60;
       const nightEnd = 30 * 60; // 6:00 AM on the following day
 
-      for (let dayOffset = -1; dayOffset <= 1; dayOffset += 1) {
-        const windowStart = nightStart + dayOffset * 24 * 60;
-        const windowEnd = nightEnd + dayOffset * 24 * 60;
-        const overlapStart = Math.max(timeInMinutes, windowStart);
-        const overlapEnd = Math.min(normalizedTimeOutMinutes, windowEnd);
-
-        if (overlapEnd > overlapStart) {
-          nightMinutes += overlapEnd - overlapStart;
-        }
+      for (let day = Math.floor(punchWindow.start / 1440) - 1;
+        day <= Math.floor(punchWindow.end / 1440); day += 1) {
+        const windowStart = day * 1440 + nightStart;
+        const windowEnd = day * 1440 + nightEnd;
+        nightMinutes += Math.max(0, Math.min(punchWindow.end, windowEnd) - Math.max(punchWindow.start, windowStart));
       }
-
       return nightMinutes;
     };
 
     const calculatedEntries = entries.map((entry) => {
       const input = calculationInputs.get(Number(entry.id)) || {};
-      const credited = input.timeIn && input.timeOut
-        ? getActualPunchWindow({
-            date: entry.date,
-            dateOut: input.dateOut || entry.dateOut,
-            timeIn: input.timeIn,
-            timeOut: input.timeOut,
-          })
-        : null;
-      const nightDifferentialHours = Number.isFinite(credited?.start) && Number.isFinite(credited?.end)
-        ? getNightDifferentialMinutes(credited.start, credited.end) / 60 : 0;
+      // An absent or invalid date out is not assumed to be the date in.
+      const credited = getPunchWindow(entry.date, input.dateOut || entry.dateOut, input.timeIn, input.timeOut);
+      const nightDifferentialHours = getNightDifferentialMinutes(credited) / 60;
 
       return {
         ...entry,
@@ -2696,12 +2701,7 @@ router.post("/calculate-hours/:batchId", async (req, res) => {
         SET
           hours = ?,
           overtime = ?,
-          nightDifferential = ?,
-          remarks = IF(
-            INSTR(remarks, 'HOURS') = 0,
-            CONCAT('HOURS, ', COALESCE(remarks, '')),
-            remarks
-          )
+          nightDifferential = ?
         WHERE id = ? AND batchId = ?
       `,
         [

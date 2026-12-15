@@ -24,7 +24,11 @@ test("approving a lone arrival or departure preserves the absent punch", () => {
 const source = fs.readFileSync(new URL("../Routes/DTRRoute.js", import.meta.url), "utf8");
 const analysisSource = source.slice(source.indexOf('router.post("/analyze-time/'), source.indexOf('// Delete repeated records'));
 async function analyze(times, repeat = false, schedule = null) {
-  const rows = times.map((time, index) => ({ id: index + 1, batchId: 1, empId: "10", date: "2026-09-01", time, processed: 0, deleteRecord: 0 }));
+  const rows = times.map((punch, index) => ({
+    id: index + 1, batchId: 1, empId: "10", date: "2026-09-01",
+    ...(typeof punch === "string" ? { time: punch } : punch),
+    processed: 0, deleteRecord: 0,
+  }));
   const connection = {
     beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release: () => {},
     query: async (sql, values) => {
@@ -66,6 +70,28 @@ test("Analyze Time classifies lone punches using 2 PM, leaving the opposite punc
     assert.equal(row.origTimeOut, time >= "14:00" ? time : null);
     assert.equal(row.time, time >= "14:00" ? null : time);
   }
+});
+
+test("Analyze Time honors the imported C/Out state over the legacy 2 PM fallback", async () => {
+  const [row] = await analyze([{ time: "19:01", state: "C/Out" }]);
+  assert.equal(row.timeIn, null);
+  assert.equal(row.timeOut, "19:01");
+  assert.equal(row.origTimeOut, "19:01");
+  assert.equal(row.time, null);
+  assert.equal(row.editedIn, 1);
+  assert.equal(row.editedOut, 0);
+});
+
+test("Analyze Time never pairs an early C/Out as a Time In", async () => {
+  const rows = await analyze([
+    { time: "02:24", state: "C/Out" },
+    { time: "09:52", state: "C/Out" },
+  ]);
+  assert.deepEqual(rows.map((row) => [row.timeIn, row.timeOut, row.origTimeOut]), [
+    [null, "02:24", "02:24"],
+    [null, "09:52", "09:52"],
+  ]);
+  assert.ok(rows.every((row) => row.processed === 0));
 });
 
 test("Analyze Time does not revive the last consumed time-out as an incomplete entry", async () => {

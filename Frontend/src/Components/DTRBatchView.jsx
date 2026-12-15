@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import axios from "../utils/axiosConfig";
-import { canEditDtrTime } from "../utils/dtrManualEditing";
+import { canEditDtrTime, hasPendingManualTime } from "../utils/dtrManualEditing";
 import { manualPunchUpdate } from "../utils/manualPunchUpdate";
 import { ServerIP } from "../config";
 import Button from "./UI/Button";
@@ -1584,6 +1584,7 @@ const DTRBatchView = ({ batch, onBack }) => {
                 <tbody>
                   {sortedEntries.map((entry, index) => {
                     const bgColor = getDayColor(entry.day);
+                    const pendingManualOut = hasPendingManualTime(entry, "out");
                     const rowStyle = {
                       backgroundColor: bgColor,
                       textDecoration: entry.deleteRecord
@@ -1666,9 +1667,16 @@ const DTRBatchView = ({ batch, onBack }) => {
                           onContextMenu={(e) =>
                             handleTimeRightClick(e, entry, "out")
                           }
-                          title="Credited time out used to calculate hours"
+                          title={pendingManualOut
+                            ? "Credited time out used to calculate hours. Entered time is pending approval."
+                            : "Credited time out used to calculate hours"}
                         >
-                          {formatTime(entry.creditedTimeOut)}
+                          <div>{formatTime(entry.creditedTimeOut)}</div>
+                          {pendingManualOut && (
+                            <small className="pending-manual-time">
+                              Entered: {formatTime(entry.timeOut)} · Pending
+                            </small>
+                          )}
                         </td>
                         <td style={rowStyle}>{formatTime(entry.origTimeOut)}</td>
                         <td style={rowStyle}>{entry.state || "-"}</td>

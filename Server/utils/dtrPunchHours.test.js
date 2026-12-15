@@ -1,10 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { allocateDailyPunchHours, calculatePunchHours } from "./dtrPunchHours.js";
-import {
-  getActualWindow,
-  getActualPunchWindow,
-} from "./dtrScheduleEngine.js";
+import { getActualWindow } from "./dtrScheduleEngine.js";
 
 const run = (timeIn, timeOut) => calculatePunchHours(getActualWindow({ timeIn, timeOut }));
 test("8 AM to 5 PM is eight regular hours after lunch", () => {
@@ -35,7 +32,7 @@ test("split entries share one daily eight-hour regular limit", () => {
   assert.deepEqual(allocation.get(2), { hours: 3.53, overtime: 5.2 });
 });
 
-test("batch calculation uses only the displayed Time In/Out sent by Entries", async () => {
+test("batch calculation applies hour rules only to the displayed Time In/Out", async () => {
   const { readFileSync } = await import('node:fs');
   const { runInNewContext } = await import('node:vm');
   const source = readFileSync(new URL('../Routes/DTRRoute.js', import.meta.url), 'utf8');
@@ -45,6 +42,7 @@ test("batch calculation uses only the displayed Time In/Out sent by Entries", as
     beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release: () => {},
     query: async (sql, values) => {
       assert.doesNotMatch(sql, /processed\s*=/);
+      assert.doesNotMatch(sql, /remarks/i);
       if (sql.includes('FROM DTRBatches')) return [[{ id: 1, periodStart: '2026-09-01', periodEnd: '2026-09-30' }]];
       if (sql.includes('FROM DTREntries')) return [[
         { id: 1, empId: '10', date: '2026-09-01', dateOut: '2026-09-01' },
@@ -57,13 +55,42 @@ test("batch calculation uses only the displayed Time In/Out sent by Entries", as
   let handler;
   runInNewContext(source.slice(start, source.indexOf('// Process Sunday/Holiday hours', start)), {
     router: { post: (_path, fn) => { handler = fn; } }, pool: { getConnection: async () => connection },
-    allocateDailyPunchHours, getActualPunchWindow,
+    allocateDailyPunchHours,
     console,
   });
   await handler({ params: { batchId: 1 }, body: { entries: [
     { id: 1, timeIn: '07:30', timeOut: '18:00', dateOut: '2026-09-01' },
-    { id: 2, timeIn: '08:25', timeOut: null, dateOut: '2026-09-01' },
+    { id: 2, timeIn: '18:00', timeOut: '08:25', dateOut: '2026-09-01' },
   ] } }, { json: (body) => assert.equal(body.UpdatedCount, 2),
     status: () => { throw new Error('Calculation failed'); } });
-  assert.deepEqual(updates.map((row) => row.slice(0, 2)), [[8, 1.5], [0, 0]]);
+  assert.deepEqual(updates.map((row) => row.slice(0, 3)), [[8, 1.5, 0], [0, 0, 0]]);
+});
+
+test("batch calculation uses overnight hours only when the date out explicitly follows date in", async () => {
+  const { readFileSync } = await import('node:fs');
+  const { runInNewContext } = await import('node:vm');
+  const source = readFileSync(new URL('../Routes/DTRRoute.js', import.meta.url), 'utf8');
+  const start = source.indexOf('router.post("/calculate-hours/');
+  const updates = [];
+  const connection = {
+    beginTransaction: async () => {}, commit: async () => {}, rollback: async () => {}, release: () => {},
+    query: async (sql, values) => {
+      if (sql.includes('FROM DTRBatches')) return [[{ id: 1 }]];
+      if (sql.includes('FROM DTREntries')) return [[
+        { id: 1, empId: '10', date: '2026-09-01', dateOut: '2026-09-02' },
+      ]];
+      updates.push(Array.from(values));
+      return [{}];
+    },
+  };
+  let handler;
+  runInNewContext(source.slice(start, source.indexOf('// Process Sunday/Holiday hours', start)), {
+    router: { post: (_path, fn) => { handler = fn; } }, pool: { getConnection: async () => connection },
+    allocateDailyPunchHours, console,
+  });
+  await handler({ params: { batchId: 1 }, body: { entries: [
+    { id: 1, timeIn: '18:00', timeOut: '06:00', dateOut: '2026-09-02' },
+  ] } }, { json: () => {}, status: () => { throw new Error('Calculation failed'); } });
+  // 12 elapsed hours less the 19:00–20:00 meal break; 8 regular hours and 3 overtime.
+  assert.deepEqual(updates[0].slice(0, 3), [8, 3, 8]);
 });

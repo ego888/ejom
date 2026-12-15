@@ -7,9 +7,9 @@ import { getApprovalPunchWindow, getCreditedWindow, minutesToTime, timeToMinutes
 const source = fs.readFileSync(new URL('../Routes/DTRRoute.js', import.meta.url), 'utf8');
 const start = source.indexOf('const entriesWithCreditedTimes =');
 const display = source.slice(start, source.indexOf('    res.json', start));
-function render(entry, approvals = new Map(), followSchedule = false) {
+function render(entry, approvals = new Map(), followSchedule = false, schedule = null) {
   const context = { entries: [entry], approvals, scheduleContext: {},
-    followSchedule, resolveSchedule: () => null, getApprovalPunchWindow, getCreditedWindow, minutesToTime, timeToMinutes };
+    followSchedule, resolveSchedule: () => schedule, getApprovalPunchWindow, getCreditedWindow, minutesToTime, timeToMinutes };
   vm.runInNewContext(display + '\nresult = entriesWithCreditedTimes[0];', context);
   return context.result;
 }
@@ -49,4 +49,11 @@ test('manual OUT displays directly without creating a missing IN or replacing or
   assert.equal(result.origTimeOut, '18:34');
   assert.equal(result.creditedTimeIn, null);
   assert.equal(result.creditedTimeOut, '19:00');
+});
+
+test('a refresh after Calculate Hours preserves entered times unless Follow schedule is enabled', () => {
+  const entry = { id: 4, employeeId: 10, date: '2026-12-07', dateOut: '2026-12-07', timeIn: '08:00', timeOut: '18:00' };
+  const schedule = { type: 'WORK', shift: { timeIn: '08:00', timeOut: '17:00' } };
+  assert.equal(render(entry, new Map(), false, schedule).creditedTimeOut, '18:00');
+  assert.equal(render(entry, new Map(), true, schedule).creditedTimeOut, '17:00:00');
 });
