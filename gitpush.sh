@@ -1,28 +1,50 @@
 #!/bin/bash
 
-find .git -name '._*' -delete
-# Check if a commit message is provided
-if [ -z "$1" ]; then
-  echo "Error: Commit message is required."
-  echo "Usage: ./gitpush.sh \"Your commit message\""
-  exit 1
-fi
+set -Eeuo pipefail
 
-# Get current branch name
-branch=$(git rev-parse --abbrev-ref HEAD)
+cd "$(git rev-parse --show-toplevel)"
 
-if [ "$branch" != "main" ]; then
-  echo "⚠️  You're pushing to '$branch' instead of 'main'. Continue? (y/N): "
-  read confirm
-  confirm=$(echo "$confirm" | tr '[:upper:]' '[:lower:]')
-  if [[ "$confirm" != "y" && "$confirm" != "yes" ]]; then
-    echo "❌ Push aborted."
+if [[ $# -eq 0 ]]; then
+    echo 'Usage: ./gitpush.sh "Your commit message"'
     exit 1
-  fi
 fi
 
-# Git commands
-git add .
-git commit -m "$1"
+branch=$(git branch --show-current)
+
+if [[ -z "$branch" ]]; then
+    echo "ERROR: No active Git branch."
+    exit 1
+fi
+
+echo "=== CURRENT BRANCH ==="
+echo "$branch"
+
+echo "=== LOCAL CHANGES ==="
+git status --short
+
+git add -A
+
+echo "=== FILES TO BE COMMITTED ==="
+git diff --cached --name-status
+git diff --cached --stat
+
+echo
+read -rp "Commit and push to '$branch'? (y/N): " confirm
+
+case "$confirm" in
+    y|Y|yes|YES) ;;
+    *)
+        echo "Push canceled. Changes remain staged."
+        exit 0
+        ;;
+esac
+
+if ! git diff --cached --quiet; then
+    git commit -m "$*"
+else
+    echo "No new changes to commit."
+fi
+
 git push origin "$branch"
 
+echo "Push completed successfully."

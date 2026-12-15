@@ -44,3 +44,27 @@ Thumbs.db
 .temp/
 
 Server/uploads/dtr/
+
+# Database backups and recovery files
+*.sql.gz
+*.sql.zip
+*.sql.bak
+db-recovery/
+backups/
+
+# Environment and credentials
+.env.*
+!.env.example
+!.env.template
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Uploaded application data
+Server/uploads/
+
+# Server-specific deployment files
+deploy.sh
+.deploy-build.*/
+dist.previous/

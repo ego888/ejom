@@ -1,16 +1,34 @@
 #!/bin/bash
 
-# Prompt user for confirmation
-read -p "📥 This will pull the latest changes. Your local files (including .gitignored ones) will NOT be touched. Continue? (y/N): " confirm
+set -Eeuo pipefail
 
-# Convert input to lowercase
-confirm=$(echo "$confirm" | tr '[:upper:]' '[:lower:]')
+cd "$(git rev-parse --show-toplevel)"
 
-if [[ "$confirm" == "y" || "$confirm" == "yes" ]]; then
-  echo "🔄 Fetching and pulling latest changes..."
-  git pull origin main  # Replace 'main' with your branch name if different
-  echo "✅ Update complete! Your local setup files were not affected."
-else
-  echo "❌ Operation canceled."
+branch=$(git branch --show-current)
+
+if [[ -z "$branch" ]]; then
+    echo "ERROR: No active Git branch."
+    exit 1
 fi
 
+if [[ -n "$(git status --porcelain)" ]]; then
+    echo "ERROR: Local changes detected."
+    git status --short
+    exit 1
+fi
+
+echo "=== CURRENT BRANCH: $branch ==="
+
+read -rp "Pull latest changes for '$branch'? (y/N): " confirm
+
+case "$confirm" in
+    y|Y|yes|YES) ;;
+    *)
+        echo "Pull canceled."
+        exit 0
+        ;;
+esac
+
+git pull --ff-only origin "$branch"
+
+echo "Update completed successfully."
