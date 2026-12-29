@@ -1038,7 +1038,8 @@ const DTRBatchView = ({ batch, onBack }) => {
     ];
     if (replaceOut) preview.push(`Replace the first row’s Time Out of ${formatTime(first.timeOut)}.`);
     if (replaceIn) preview.push(`Discard the second row’s Time In of ${formatTime(next.timeIn)}.`);
-    preview.push("", "Mark the next row as deleted and clear calculated hours for these rows?");
+    preview.push("", "The assigned shift will limit early arrivals and late departures.",
+      "Mark the next row as deleted and clear calculated hours for these rows?");
     if (!window.confirm(preview.join("\n"))) return;
 
     setLoading(true);

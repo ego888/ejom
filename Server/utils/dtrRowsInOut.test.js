@@ -8,6 +8,29 @@ const first = {
   state: "C/Out", editedIn: 1, editedOut: 0,
 };
 const next = { ...first, id: 13, timeOut: "17:00", origTimeOut: "18:10" };
+const shift = { type: "WORK", shift: { timeIn: "08:00", timeOut: "17:00" } };
+
+test("Gomer on Dec 14 gets scheduled times on both sides while retaining clock readings", () => {
+  for (const timeOut of ["17:00", "18:10"]) {
+    assert.deepEqual(pairPunchRows(first, { ...next, timeOut }, shift), {
+      time: "05:33", timeIn: "08:00:00", editedIn: 0, dateOut: "2026-12-14",
+      origTimeOut: "18:10", timeOut: "17:00:00", editedOut: 0,
+    });
+  }
+});
+
+test("Rows In/Out respects edited late arrivals and early departures within the shift", () => {
+  const pair = pairPunchRows({ ...first, timeOut: "09:12", editedOut: 1 },
+    { ...next, timeOut: "16:45", editedOut: 1 }, shift);
+  assert.equal(pair.timeIn, "09:12:00");
+  assert.equal(pair.timeOut, "16:45:00");
+  assert.equal(pair.editedIn, 1);
+  assert.equal(pair.editedOut, 1);
+});
+
+test("Rows In/Out rejects punches entirely before the shift", () => {
+  assert.equal(pairPunchRows(first, { ...next, timeOut: "07:00", origTimeOut: "07:00" }, shift), null);
+});
 
 test("Rows In/Out pairs two checkouts and preserves the original departure", () => {
   assert.deepEqual(pairPunchRows(first, next), {

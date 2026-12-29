@@ -3136,11 +3136,22 @@ router.post("/rows-in-out/:batchId", async (req, res) => {
     );
     const arrival = rows.find(row => row.id === first.id);
     const departure = rows.find(row => row.id === next.id);
-    const pair = pairPunchRows(arrival, departure);
     const matches = (row, snapshot) => Object.keys(row).every(key => row[key] === snapshot[key]);
-    if (!pair || !matches(arrival, first) || !matches(departure, next)) {
+    if (!arrival || !departure || !matches(arrival, first) || !matches(departure, next)) {
       await connection.rollback();
       return res.status(409).json({ Status: false, Error: "The punches changed or cannot be paired. Refresh the entries and try again." });
+    }
+
+    const [employees] = await connection.query("SELECT id FROM employee WHERE dtrEmpId=?", [arrival.empId]);
+    let schedule = null;
+    if (employees.length) {
+      const context = await loadSchedulingContext(connection, arrival.date, arrival.date);
+      schedule = resolveSchedule(context, employees[0].id, arrival.date);
+    }
+    const pair = pairPunchRows(arrival, departure, schedule);
+    if (!pair) {
+      await connection.rollback();
+      return res.status(400).json({ Status: false, Error: "These punches do not form a valid work period. Check the dates, times and assigned shift." });
     }
 
     // Do not carry a single-punch approval over to a different work window.
