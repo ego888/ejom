@@ -1017,17 +1017,29 @@ const DTRBatchView = ({ batch, onBack }) => {
     const index = sortedEntries.findIndex(row => row.id === contextMenuEntry.id);
     const first = sortedEntries[index];
     const next = sortedEntries[index + 1];
-    const punch = row => row.timeIn || row.timeOut || row.time || row.origTimeOut;
-    const punchDate = row => row.timeOut ? row.dateOut || row.date : row.date;
+    const arrival = first?.timeIn || first?.timeOut || first?.time || first?.origTimeOut;
+    const departure = next?.timeOut || next?.timeIn || next?.time || next?.origTimeOut;
     if (!first || !next || first.empId !== next.empId ||
-        [first, next].some(row => Number(row.deleteRecord) || !punch(row) || (row.timeIn && row.timeOut))) {
-      setError("Rows In/Out needs two consecutive, non-deleted rows with one punch each for the same employee.");
+        Number(first.deleteRecord) || Number(next.deleteRecord) || !arrival || !departure) {
+      setError("Rows In/Out needs two consecutive active rows with punches for the same employee.");
       return;
     }
-    const label = row => `${formatDate(punchDate(row))} ${formatTime(punch(row))}`;
-    if (!window.confirm(
-      `Rows In/Out — ${first.empName} (${first.empId})\nTime In: ${label(first)}\nTime Out: ${label(next)}\n\nMark the next row as deleted and clear calculated hours for these rows?`,
-    )) return;
+    const replaceOut = first.timeIn && first.timeOut;
+    const replaceIn = next.timeIn && next.timeOut;
+    if (replaceOut && replaceIn) {
+      setError("Rows In/Out cannot combine two complete shifts.");
+      return;
+    }
+    const endDate = next.timeOut ? next.dateOut || next.date : next.date;
+    const preview = [
+      `Rows In/Out — ${first.empName} (${first.empId})`,
+      `Time In: ${formatDate(first.date)} ${formatTime(arrival)}`,
+      `Time Out: ${formatDate(endDate)} ${formatTime(departure)}`,
+    ];
+    if (replaceOut) preview.push(`Replace the first row’s Time Out of ${formatTime(first.timeOut)}.`);
+    if (replaceIn) preview.push(`Discard the second row’s Time In of ${formatTime(next.timeIn)}.`);
+    preview.push("", "Mark the next row as deleted and clear calculated hours for these rows?");
+    if (!window.confirm(preview.join("\n"))) return;
 
     setLoading(true);
     setError(null);

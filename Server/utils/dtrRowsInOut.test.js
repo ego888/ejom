@@ -25,10 +25,35 @@ test("Rows In/Out carries an edited overnight punch onto the correct side", () =
   });
 });
 
-test("Rows In/Out rejects missing, deleted, complete, unrelated and reversed punches", () => {
+test("Dec 15 keeps the first arrival and replaces the short checkout", () => {
+  const arrival = {
+    id: 1, empId: "415", date: "2026-12-15", dateOut: "2026-12-15",
+    time: "09:47", timeIn: "10:00", timeOut: "10:16", origTimeOut: "10:16",
+  };
+  const departure = { ...next, empId: "415", date: arrival.date, dateOut: arrival.date, timeOut: "19:00", origTimeOut: "19:00" };
+  assert.deepEqual(pairPunchRows(arrival, departure), {
+    time: "09:47", timeIn: "10:00", editedIn: 0, dateOut: arrival.date,
+    timeOut: "19:00", origTimeOut: "19:00", editedOut: 0,
+  });
+});
+
+test("Dec 21 replaces the manual midnight arrival and keeps the original checkout", () => {
+  const arrival = { ...first, empId: "415", date: "2026-12-21", dateOut: "2026-12-21", timeOut: "10:00", origTimeOut: "10:00" };
+  const departure = { ...arrival, id: 13, timeIn: "00:00", timeOut: "19:00", origTimeOut: "19:01" };
+  assert.deepEqual(pairPunchRows(arrival, departure), {
+    time: "10:00", timeIn: "10:00", editedIn: 0, dateOut: arrival.date,
+    timeOut: "19:00", origTimeOut: "19:01", editedOut: 0,
+  });
+});
+
+test("Rows In/Out refuses to merge two complete shifts", () => {
+  assert.equal(pairPunchRows({ ...first, timeIn: "03:00" }, { ...next, timeIn: "09:00" }), null);
+});
+
+test("Rows In/Out rejects missing, deleted, unrelated and reversed punches", () => {
   for (const other of [
     undefined, first, { ...next, empId: "163" }, { ...next, deleteRecord: 1 },
-    { ...next, timeIn: "09:00" }, { ...next, timeOut: null, origTimeOut: null },
+    { ...next, timeOut: null, origTimeOut: null },
     { ...next, timeOut: "04:00" }, { ...next, dateOut: "2026-12-17" },
   ]) {
     assert.equal(pairPunchRows(first, other), null);
