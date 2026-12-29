@@ -8,7 +8,8 @@ import { fileURLToPath } from "url";
 import { dirname } from "path";
 import ExcelJS from "exceljs";
 import csv from "csv-parser";
-import { verifyUser } from "../middleware.js";
+import { verifyUser, authorizeDtrRequest } from "../middleware.js";
+import { DTRScheduleRouter } from "./DTRScheduleRoute.js";
 import pool from "../utils/db.js";
 import moment from "moment";
 import analyticsRouter from "./DTRAnalyticsRoute.js";
@@ -75,6 +76,9 @@ const upload = multer({
 });
 
 const router = express.Router();
+// Keep permissions and schedule routes together across machine-specific entry points.
+router.use(verifyUser, authorizeDtrRequest);
+router.use("/schedules", DTRScheduleRouter);
 router.use(analyticsRouter);
 
 router.post("/compare-schedules/:batchId", verifyUser, async (req, res) => {
