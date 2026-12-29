@@ -1012,11 +1012,48 @@ const DTRBatchView = ({ batch, onBack }) => {
     setShowDateContextMenu(true);
   };
 
+  const handleRowsInOut = async () => {
+    if (isEditLocked) return showBatchLockedAlert();
+    const index = sortedEntries.findIndex(row => row.id === contextMenuEntry.id);
+    const first = sortedEntries[index];
+    const next = sortedEntries[index + 1];
+    const punch = row => row.timeIn || row.timeOut || row.time || row.origTimeOut;
+    const punchDate = row => row.timeOut ? row.dateOut || row.date : row.date;
+    if (!first || !next || first.empId !== next.empId ||
+        [first, next].some(row => Number(row.deleteRecord) || !punch(row) || (row.timeIn && row.timeOut))) {
+      setError("Rows In/Out needs two consecutive, non-deleted rows with one punch each for the same employee.");
+      return;
+    }
+    const label = row => `${formatDate(punchDate(row))} ${formatTime(punch(row))}`;
+    if (!window.confirm(
+      `Rows In/Out — ${first.empName} (${first.empId})\nTime In: ${label(first)}\nTime Out: ${label(next)}\n\nMark the next row as deleted and clear calculated hours for these rows?`,
+    )) return;
+
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await axios.post(`${ServerIP}/auth/dtr/rows-in-out/${batch.id}`, { first, next });
+      if (!response.data.Status) throw new Error(response.data.Error || "Unable to pair rows.");
+      setComparisonReport(null);
+      await Promise.all([fetchEntries(followSchedule, { silent: true }), fetchScheduleExceptions()]);
+      setAlert({
+        show: true, title: "Rows In/Out",
+        message: "Rows paired. Run Calculate Hours to update the totals.",
+        variant: "success",
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleDateContextMenuAction = async (action) => {
     if (!contextMenuEntry) return;
 
     try {
-      if (action === "add") {
+      if (action === "rowsInOut") {
+        setShowDateContextMenu(false);
+        await handleRowsInOut();
+      } else if (action === "add") {
         setEmpId(contextMenuEntry.empId);
         setEmpName(contextMenuEntry.empName);
         setDate(getNextDateString(contextMenuEntry.date));
@@ -1041,7 +1078,7 @@ const DTRBatchView = ({ batch, onBack }) => {
       }
     } catch (error) {
       console.error("Error handling date context menu action:", error);
-      setError("Failed to process action. Please try again.");
+      setError(error.response?.data?.Error || error.message || "Failed to process action. Please try again.");
     } finally {
       setShowDateContextMenu(false);
     }
@@ -1882,6 +1919,13 @@ const DTRBatchView = ({ batch, onBack }) => {
           >
             Add Next Day
           </div>
+          <button
+            type="button"
+            className="dropdown-item px-3 py-2"
+            onClick={() => handleDateContextMenuAction("rowsInOut")}
+          >
+            Rows In/Out
+          </button>
           <div
             className="px-3 py-2"
             style={{ cursor: "pointer" }}

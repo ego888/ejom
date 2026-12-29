@@ -1,6 +1,7 @@
 import express from "express";
 import { allocateDailyPunchHours } from "../utils/dtrPunchHours.js";
 import { swappedLoneOriginal } from "../utils/dtrLoneOriginalSwap.js";
+import { pairPunchRows } from "../utils/dtrRowsInOut.js";
 import multer from "multer";
 import fs from "fs";
 import path from "path";
@@ -3115,6 +3116,70 @@ router.post("/update-time-out-only/:batchId", async (req, res) => {
 });
 
 // Add this new route for updating both timeIn and timeOut
+router.post("/rows-in-out/:batchId", async (req, res) => {
+  const { batchId } = req.params;
+  const { first, next } = req.body || {};
+  if (!Number.isSafeInteger(first?.id) || !Number.isSafeInteger(next?.id) || first.id === next.id) {
+    return res.status(400).json({ Status: false, Error: "Select two different punch rows." });
+  }
+
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    const [rows] = await connection.query(
+      `SELECT id, empId, DATE_FORMAT(date,'%Y-%m-%d') AS date,
+              DATE_FORMAT(dateOut,'%Y-%m-%d') AS dateOut,
+              time, origTimeOut, timeIn, timeOut, editedIn, editedOut, deleteRecord
+       FROM DTREntries WHERE batchId=? AND id IN (?,?) ORDER BY id FOR UPDATE`,
+      [batchId, first.id, next.id]
+    );
+    const arrival = rows.find(row => row.id === first.id);
+    const departure = rows.find(row => row.id === next.id);
+    const pair = pairPunchRows(arrival, departure);
+    const matches = (row, snapshot) => Object.keys(row).every(key => row[key] === snapshot[key]);
+    if (!pair || !matches(arrival, first) || !matches(departure, next)) {
+      await connection.rollback();
+      return res.status(409).json({ Status: false, Error: "The punches changed or cannot be paired. Refresh the entries and try again." });
+    }
+
+    // Do not carry a single-punch approval over to a different work window.
+    const [exceptions] = await connection.query(
+      "SELECT status FROM DTRScheduleExceptions WHERE batchId=? AND dtrEntryId IN (?,?) FOR UPDATE",
+      [batchId, first.id, next.id]
+    );
+    if (exceptions.some(row => row.status === "APPROVED")) {
+      await connection.rollback();
+      return res.status(409).json({ Status: false, Error: "Clear the schedule approvals on these rows before pairing them." });
+    }
+    await connection.query(
+      "DELETE FROM DTRScheduleExceptions WHERE batchId=? AND dtrEntryId IN (?,?)",
+      [batchId, first.id, next.id]
+    );
+    await connection.query(
+      `UPDATE DTREntries SET time=?, timeIn=?, editedIn=?, origTimeOut=?, timeOut=?,
+         editedOut=?, dateOut=?, processed=1, remarks=CONCAT('ROWS IN/OUT, ', COALESCE(remarks,''))
+       WHERE batchId=? AND id=?`,
+      [pair.time, pair.timeIn, pair.editedIn, pair.origTimeOut, pair.timeOut,
+        pair.editedOut, pair.dateOut, batchId, first.id]
+    );
+    await connection.query(
+      `UPDATE DTREntries SET deleteRecord=(id=?), processed=1,
+         hours=0, overtime=0, sundayHours=0, sundayOT=0, holidayHours=0, holidayOT=0, nightDifferential=0
+       WHERE batchId=? AND id IN (?,?)`,
+      [next.id, batchId, first.id, next.id]
+    );
+    await connection.commit();
+    res.json({ Status: true });
+  } catch (error) {
+    if (connection) await connection.rollback();
+    console.error("Error pairing DTR rows:", error);
+    res.status(500).json({ Status: false, Error: "Could not pair the two rows." });
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
 router.post("/update-time-in-out/:batchId", async (req, res) => {
   let connection;
   try {
