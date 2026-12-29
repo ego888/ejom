@@ -32,7 +32,7 @@ test("split entries share one daily eight-hour regular limit", () => {
   assert.deepEqual(allocation.get(2), { hours: 3.53, overtime: 5.2 });
 });
 
-test("batch calculation applies hour rules only to the displayed Time In/Out", async () => {
+test("batch calculation uses displayed punches and clears previous Sunday and holiday allocations", async () => {
   const { readFileSync } = await import('node:fs');
   const { runInNewContext } = await import('node:vm');
   const source = readFileSync(new URL('../Routes/DTRRoute.js', import.meta.url), 'utf8');
@@ -47,7 +47,13 @@ test("batch calculation applies hour rules only to the displayed Time In/Out", a
       if (sql.includes('FROM DTREntries')) return [[
         { id: 1, empId: '10', date: '2026-09-01', dateOut: '2026-09-01' },
         { id: 2, empId: '11', date: '2026-09-01', dateOut: '2026-09-01' },
+        { id: 3, empId: '147', date: '2026-12-21', dateOut: '2026-12-21',
+          holidayType: 'Regular', holidayHours: 7.18 },
       ]];
+      for (const field of ['sundayHours', 'sundayOT', 'holidayHours', 'holidayOT']) {
+        assert.match(sql, new RegExp(field + '\\s*=\\s*0\\b'));
+      }
+      assert.match(sql, /holidayType\s*=\s*''/);
       updates.push(Array.from(values));
       return [{}];
     },
@@ -61,9 +67,10 @@ test("batch calculation applies hour rules only to the displayed Time In/Out", a
   await handler({ params: { batchId: 1 }, body: { entries: [
     { id: 1, timeIn: '07:30', timeOut: '18:00', dateOut: '2026-09-01' },
     { id: 2, timeIn: '18:00', timeOut: '08:25', dateOut: '2026-09-01' },
-  ] } }, { json: (body) => assert.equal(body.UpdatedCount, 2),
+    { id: 3, timeIn: '08:49', timeOut: '17:00', dateOut: '2026-12-21' },
+  ] } }, { json: (body) => assert.equal(body.UpdatedCount, 3),
     status: () => { throw new Error('Calculation failed'); } });
-  assert.deepEqual(updates.map((row) => row.slice(0, 3)), [[8, 1.5, 0], [0, 0, 0]]);
+  assert.deepEqual(updates.map((row) => row.slice(0, 3)), [[8, 1.5, 0], [0, 0, 0], [7.18, 0, 0]]);
 });
 
 test("batch calculation uses overnight hours only when the date out explicitly follows date in", async () => {

@@ -2696,6 +2696,8 @@ router.post("/calculate-hours/:batchId", async (req, res) => {
     });
 
     const dailyHours = allocateDailyPunchHours(calculatedEntries);
+    // Check Sun/Hol moves these totals into separate columns. Invalidate
+    // the previous breakdown whenever we rebuild the base hours.
     for (const entry of calculatedEntries) {
       const { hours: regularHours, overtime: overtimeHours } =
         dailyHours.get(entry.id) || { hours: 0, overtime: 0 };
@@ -2706,7 +2708,12 @@ router.post("/calculate-hours/:batchId", async (req, res) => {
         SET
           hours = ?,
           overtime = ?,
-          nightDifferential = ?
+          nightDifferential = ?,
+          sundayHours = 0,
+          sundayOT = 0,
+          holidayHours = 0,
+          holidayOT = 0,
+          holidayType = ''
         WHERE id = ? AND batchId = ?
       `,
         [
